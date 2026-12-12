@@ -17,14 +17,14 @@
       "action": "TracePrecedents",
       "key": {
         "default": "Ctrl+Alt+A",
-        "mac": "Command+Alt+A"
+        "mac": "Ctrl+Q"
       }
     },
     {
       "action": "TraceDependents",
       "key": {
         "default": "Ctrl+Alt+Shift+A",
-        "mac": "Command+Alt+Shift+A"
+        "mac": "Ctrl+Shift+Q"
       }
     }
   ]
