@@ -1,20 +1,27 @@
-/* MacTrace task pane — compact, keyboard-first, low-chrome. */
+/* MacTrace task pane — a dense audit table: tree of formula parts with
+   Element / Info / Value / Location columns, and the formula in a box below. */
 
 :root {
-  --mt-accent: #217346;        /* Excel green */
-  --mt-accent-weak: #e6f2ec;
-  --mt-text: #1f1f1f;
-  --mt-muted: #6b6b6b;
-  --mt-line: #e3e3e3;
-  --mt-row-hover: #f3f7f4;
-  --mt-cursor: #cfe6da;
-  --mt-ref: #2b579a;           /* reference blue */
-  --mt-fn: #7a3e9d;            /* function purple */
-  --mt-num: #1f7a4d;
-  --mt-str: #a3431b;
+  --mt-text: #1b1b1b;
+  --mt-muted: #6e6e6e;
+  --mt-faint: #a0a0a0;
+  --mt-line: #c9c9c9;        /* box borders */
+  --mt-rule: #ececec;        /* column separators */
+  --mt-head-bg: #f6f6f6;
+  --mt-sel: #1f6fd6;         /* selected row */
+  --mt-sel-text: #ffffff;
+  --mt-hover: #eef4fd;
+  --mt-ref: #1f4fa8;         /* references */
+  --mt-fn: #1b1b1b;          /* functions: bold, plain colour */
+  --mt-str: #9a3b12;
+  --mt-err: #c0392b;
   --mt-bg: #ffffff;
-  --mt-grid: 1.6fr 0.9fr 1fr 1.1fr;
-  font-size: 13px;
+  --mt-chrome: #f3f3f3;      /* pane background around the boxes */
+  /* Element takes what's left; Info / Value / Location are fixed widths the
+     user can drag (header separators), remembered between sessions. */
+  --mt-w-info: 66px; --mt-w-val: 74px; --mt-w-loc: 82px;
+  --mt-grid: minmax(40px, 1fr) var(--mt-w-info) var(--mt-w-val) var(--mt-w-loc);
+  font-size: 12px;
 }
 
 * { box-sizing: border-box; }
@@ -24,166 +31,155 @@ html, body {
   height: 100%;
   font-family: -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   color: var(--mt-text);
-  background: var(--mt-bg);
+  background: var(--mt-chrome);
   -webkit-font-smoothing: antialiased;
 }
 
-#mt-app { display: flex; flex-direction: column; height: 100vh; }
+#mt-app { display: flex; flex-direction: column; height: 100vh; padding: 6px; gap: 6px; }
 
 .mt-boot { padding: 24px; color: var(--mt-muted); }
 
-/* ---- Header --------------------------------------------------------------- */
-.mt-header {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--mt-line);
-  background: var(--mt-accent-weak);
-}
-.mt-cellline { display: flex; align-items: baseline; gap: 8px; }
-.mt-addr { font-weight: 700; font-size: 14px; color: var(--mt-accent); }
-.mt-value { font-weight: 600; }
-.mt-sheet { margin-left: auto; color: var(--mt-muted); font-size: 11px; }
-.mt-formula {
-  margin-top: 4px;
-  font-family: "SF Mono", "Menlo", "Consolas", monospace;
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.4;
-  max-height: 84px;
-  overflow: auto;
-}
-.mt-formula:hover { background: rgba(0, 0, 0, 0.03); cursor: text; border-radius: 4px; }
-/* Editing happens in place: the same line turns into a contentEditable field with
-   a subtle outline — no separate box. */
-.mt-formula--editing {
-  outline: 2px solid var(--mt-accent);
-  outline-offset: 1px;
-  border-radius: 4px;
-  background: #fff;
-  cursor: text;
-  white-space: pre-wrap;
-}
-/* Plain coloured text, not a link: clicking a reference edits the formula. */
-.mt-formula .tok-ref { color: var(--mt-ref); }
-.mt-formula .tok-fn { color: var(--mt-fn); font-weight: 600; }
-.mt-formula .tok-num { color: var(--mt-num); }
-.mt-formula .tok-str { color: var(--mt-str); }
-.mt-formula .tok-op, .mt-formula .tok-punct { color: var(--mt-muted); }
-.mt-formula .tok-active {
-  background: #fff3b0;
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px #e6c200 inset;
-}
+/* ---- Header: audited cell + view switch ----------------------------------- */
+.mt-header { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+.mt-cellline { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
+.mt-addr { font-weight: 700; font-size: 13px; }
+.mt-value { font-variant-numeric: tabular-nums; color: var(--mt-muted); }
+.mt-sheet { color: var(--mt-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---- Tabs / toolbar ------------------------------------------------------- */
 .mt-tabs {
-  display: flex; align-items: center; gap: 4px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--mt-line);
+  display: inline-flex; flex: 0 0 auto;
+  border: 1px solid var(--mt-line); border-radius: 5px; overflow: hidden; background: #fff;
 }
 .mt-tab {
   border: none; background: transparent; cursor: pointer;
-  padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600;
-  color: var(--mt-muted);
+  padding: 3px 9px; font-size: 11px; color: var(--mt-text);
 }
-.mt-tab--active { background: var(--mt-accent); color: #fff; }
+.mt-tab + .mt-tab { border-left: 1px solid var(--mt-line); }
+.mt-tab--active { background: var(--mt-sel); color: #fff; }
 
-/* ---- Column header + rows ------------------------------------------------- */
+/* ---- The tree table -------------------------------------------------------- */
+.mt-treebox {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--mt-bg);
+  border: 1px solid var(--mt-line);
+}
 .mt-colhead, .mt-row {
   display: grid;
   grid-template-columns: var(--mt-grid);
   align-items: center;
-  gap: 6px;
 }
 .mt-colhead {
-  padding: 4px 10px;
-  font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
-  color: var(--mt-muted);
+  background: var(--mt-head-bg);
   border-bottom: 1px solid var(--mt-line);
+  font-size: 11px; color: var(--mt-text);
 }
+.mt-colhead > span { position: relative; padding: 3px 5px; overflow: hidden; white-space: nowrap; user-select: none; }
+.mt-colhead > span + span { border-left: 1px solid var(--mt-rule); }
+/* Drag handle on the left edge of Info / Value / Location. */
+.mt-resizer { position: absolute; left: -1px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 1; }
+.mt-resizer:hover, .mt-resizing .mt-resizer { background: rgba(31, 111, 214, 0.25); }
+.mt-resizing, .mt-resizing * { cursor: col-resize !important; user-select: none !important; }
+.mt-num-col { text-align: right; }
+
 .mt-content { flex: 1; overflow: auto; outline: none; }
 
 .mt-row {
   position: relative; /* anchors the tree connector lines */
-  padding: 3px 10px 3px 0;
+  height: 18px;
   cursor: default;
-  border-bottom: 1px solid #f4f4f4;
 }
-.mt-row:hover { background: var(--mt-row-hover); }
-.mt-row.mt-cursor { background: var(--mt-cursor); }
+.mt-row > * { padding: 0 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-row:hover { background: var(--mt-hover); }
 .mt-row.mt-nav { cursor: pointer; }
 
 .mt-el {
-  display: flex; align-items: center; gap: 4px;
-  padding-left: calc(8px + var(--depth, 0) * 14px);
-  font-family: "SF Mono", "Menlo", "Consolas", monospace;
-  font-size: 12px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: flex; align-items: center; gap: 3px;
+  padding-left: calc(4px + var(--depth, 0) * 14px) !important;
 }
+.mt-el-text { overflow: hidden; text-overflow: ellipsis; }
 .mt-row.mt-nav .mt-el-text { color: var(--mt-ref); }
-.mt-row.mt-func .mt-el-text { color: var(--mt-fn); font-weight: 600; }
-/* Expand/collapse box, Arixcel / classic-tree style: a 9px square with a minus
-   (expanded, .mt-open) or a plus (collapsed). Drawn in CSS so it stays crisp. */
+.mt-row.mt-func .mt-el-text { font-weight: 700; color: var(--mt-fn); }
+.mt-row.mt-missing .mt-el-text, .mt-row.mt-missing .mt-info { color: var(--mt-faint); }
+
+.mt-info { color: var(--mt-text); }
+.mt-val { text-align: right; font-variant-numeric: tabular-nums; }
+.mt-val.v-string { color: var(--mt-str); }
+.mt-val.v-error  { color: var(--mt-err); font-weight: 600; }
+.mt-val.v-filter { color: var(--mt-muted); }
+.mt-val.v-external, .mt-val.v-missing, .mt-val.v-invalid { color: var(--mt-faint); font-style: italic; }
+.mt-loc { color: var(--mt-text); }
+
+/* Selected row: solid highlight, white bold text in every column. */
+.mt-row.mt-cursor { background: var(--mt-sel); }
+.mt-row.mt-cursor > *, .mt-row.mt-cursor .mt-el-text { color: var(--mt-sel-text) !important; }
+.mt-row.mt-cursor .mt-el-text { font-weight: 700; }
+.mt-row.mt-cursor .mt-twisty::before { border-color: #fff; }
+
+/* Expand/collapse box: a 9px square with a minus (open) or plus (closed). */
 .mt-twisty {
-  position: relative; flex: 0 0 12px;
-  display: inline-block; width: 12px; height: 12px;
+  position: relative; flex: 0 0 11px;
+  display: inline-block; width: 11px; height: 11px;
   cursor: pointer; user-select: none;
 }
 .mt-twisty::before {
   content: ""; position: absolute; left: 1px; top: 1px;
   width: 9px; height: 9px; box-sizing: border-box;
-  border: 1px solid #8a8a8a; border-radius: 1px;
-  background: linear-gradient(#444, #444) center / 5px 1px no-repeat, #fff;
+  border: 1px solid #8a8a8a;
+  background: linear-gradient(#333, #333) center / 5px 1px no-repeat, #fff;
 }
 .mt-twisty:not(.mt-open)::before {
   background:
-    linear-gradient(#444, #444) center / 5px 1px no-repeat,
-    linear-gradient(#444, #444) center / 1px 5px no-repeat,
+    linear-gradient(#333, #333) center / 5px 1px no-repeat,
+    linear-gradient(#333, #333) center / 1px 5px no-repeat,
     #fff;
 }
 .mt-twisty.mt-leaf { cursor: default; }
 .mt-twisty.mt-leaf::before { display: none; }
 
-/* Dotted connector lines showing the hierarchy. Each child row and its subtree
-   sit in a .mt-node; the vertical line runs at the parent's box centre
-   (depth * 14px - 1px, matching .mt-el's indent and the box above) and stops
-   at the last child's row, and each row gets a short horizontal stub. */
+/* Dotted connector lines showing the hierarchy (vertical at the parent's box
+   centre, a short stub into each row). Must match .mt-el's indent above. */
 .mt-node { position: relative; }
 .mt-node:not(:last-child)::before,
 .mt-node:last-child > .mt-row::before {
   content: ""; position: absolute; top: 0;
-  left: calc(var(--depth, 1) * 14px - 1px);
-  border-left: 1px dotted #a3a3a3;
+  left: calc(var(--depth, 1) * 14px - 4px);
+  border-left: 1px dotted #9a9a9a;
 }
 .mt-node:not(:last-child)::before { bottom: 0; }
 .mt-node:last-child > .mt-row::before { height: 50%; }
 .mt-node > .mt-row::after {
   content: ""; position: absolute; top: 50%;
-  left: calc(var(--depth, 1) * 14px - 1px);
-  width: 10px; border-top: 1px dotted #a3a3a3;
+  left: calc(var(--depth, 1) * 14px - 4px);
+  width: 8px; border-top: 1px dotted #9a9a9a;
 }
-.mt-node > .mt-row:has(.mt-twisty.mt-leaf)::after { width: 22px; }
-
-.mt-info { color: var(--mt-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mt-val { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.mt-val.v-number { color: var(--mt-num); }
-.mt-val.v-string { color: var(--mt-str); }
-.mt-val.v-error  { color: #c0392b; font-weight: 600; }
-.mt-val.v-filter { color: var(--mt-muted); }
-.mt-val.v-external, .mt-val.v-missing, .mt-val.v-invalid { color: var(--mt-muted); font-style: italic; }
-.mt-loc { font-size: 11px; color: var(--mt-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-node > .mt-row:has(.mt-twisty.mt-leaf)::after { width: 18px; }
 
 .mt-children.mt-collapsed { display: none; }
 
-.mt-note { padding: 12px; color: var(--mt-muted); font-size: 12px; }
-.mt-deprow { /* dependents use the same .mt-row grid */ }
+.mt-note { padding: 6px; color: var(--mt-muted); font-size: 11px; }
 
-/* ---- Footer --------------------------------------------------------------- */
-.mt-footer {
-  border-top: 1px solid var(--mt-line);
-  padding: 8px 10px;
-  display: flex; flex-direction: column; gap: 6px;
+/* ---- Formula box (below the tree) ----------------------------------------- */
+.mt-formula {
+  flex: 0 0 auto;
+  min-height: 46px; max-height: 96px; overflow: auto;
+  padding: 4px 6px;
+  background: var(--mt-bg);
+  border: 1px solid var(--mt-line);
+  font-size: 12px; line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word;
+  cursor: text;
 }
-.mt-status { font-size: 11px; color: var(--mt-muted); min-height: 14px; }
-.mt-status.mt-err { color: #c0392b; }
-.mt-hint { font-size: 10px; color: #9a9a9a; }
+.mt-formula--editing { outline: 2px solid var(--mt-sel); outline-offset: -1px; }
+/* Plain text with light structure; the part matching the selected row is
+   blue and underlined. Clicking edits the formula. */
+.mt-formula .tok-fn { font-weight: 600; }
+.mt-formula .tok-str { color: var(--mt-str); }
+.mt-formula .tok-active { color: var(--mt-sel); text-decoration: underline; text-underline-offset: 2px; }
+.mt-formula .tok-active * { color: var(--mt-sel); }
+
+/* ---- Footer ---------------------------------------------------------------- */
+.mt-footer { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
+.mt-status { font-size: 11px; color: var(--mt-muted); min-height: 13px; }
+.mt-status.mt-err { color: var(--mt-err); }
+.mt-hint { font-size: 10px; color: var(--mt-faint); }

@@ -21,23 +21,24 @@
           <span id="mt-value" class="mt-value"></span>
           <span id="mt-sheet" class="mt-sheet"></span>
         </div>
-        <div id="mt-formula" class="mt-formula" aria-label="Audited cell formula"></div>
+        <nav class="mt-tabs" role="tablist">
+          <button id="mt-tab-prec" class="mt-tab mt-tab--active" role="tab">Precedents</button>
+          <button id="mt-tab-dep" class="mt-tab" role="tab">Dependents</button>
+        </nav>
       </header>
 
-      <nav class="mt-tabs" role="tablist">
-        <button id="mt-tab-prec" class="mt-tab mt-tab--active" role="tab">Precedents</button>
-        <button id="mt-tab-dep" class="mt-tab" role="tab">Dependents</button>
-      </nav>
+      <section class="mt-treebox">
+        <div class="mt-colhead" id="mt-colhead">
+          <span>Element</span><span>Info</span><span class="mt-num-col">Value</span><span>Location</span>
+        </div>
+        <main id="mt-content" class="mt-content" tabindex="0"></main>
+      </section>
 
-      <div class="mt-colhead" id="mt-colhead">
-        <span>Element</span><span>Role</span><span>Value</span><span>Location</span>
-      </div>
-
-      <main id="mt-content" class="mt-content" tabindex="0"></main>
+      <div id="mt-formula" class="mt-formula" aria-label="Audited cell formula"></div>
 
       <footer class="mt-footer">
         <div id="mt-status" class="mt-status"></div>
-        <div class="mt-hint">⌃Q trace · ↑↓ move · → / ← expand · Enter go · Backspace back · Esc close · ⇧Esc back to start</div>
+        <div class="mt-hint">⌃Q trace · ↑↓ move · Enter go · ⌃⌫ step back · Esc close</div>
       </footer>
     </div>
   </body>
