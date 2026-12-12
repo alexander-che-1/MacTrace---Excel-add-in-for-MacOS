@@ -16,6 +16,7 @@
     mode: "precedents", // "precedents" | "dependents"
     selection: null, // the audited target (shape of X.getSelection / X.getTargetInfo)
     navStack: [], // previously audited targets { address, selection }, for Back
+    home: null, // where the last deliberate trace started { address, selection }, for Ctrl+Backspace
     cursor: 0, // index into the currently focusable rows
     busy: false,
     pending: null, // trace request queued while busy (see trace())
@@ -49,7 +50,7 @@
     // Excel — that the latest pane code actually loaded (shared-runtime JS only
     // reloads on a full Excel restart).
     var hint = document.querySelector(".mt-hint");
-    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · ↑↓ move · Enter go · Esc close · ⌃⌫ back to start";
+    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · ↑↓ move · Enter go · Esc close · ⌃⌫ back to start (any time)";
     document.getElementById("mt-boot").hidden = true;
     document.getElementById("mt-app").hidden = false;
     watchSelection();
@@ -67,6 +68,11 @@
     if (Office.actions && typeof Office.actions.associate === "function") {
       Office.actions.associate("TracePrecedents", function (event) { activateTrace("precedents", event); });
       Office.actions.associate("TraceDependents", function (event) { activateTrace("dependents", event); });
+      // Ctrl+Backspace from the grid, even with the pane closed.
+      Office.actions.associate("ReturnHome", function (event) {
+        returnHome().then(done, done);
+        function done() { if (event && event.completed) event.completed(); }
+      });
     }
     if (Office.addin && typeof Office.addin.onVisibilityModeChanged === "function") {
       state.visible = false; // shared runtime starts hidden; wait until shown
@@ -260,6 +266,9 @@
         // Deliberately tracing a different cell starts a fresh audit, so the Back
         // history goes. (Drill and Back maintain navStack themselves.)
         if (req === "active" && !(prev && prev.address === sel.address)) state.navStack = [];
+        // A deliberate trace (Ctrl+Q / Ctrl+Shift+Q / ribbon) marks the start cell
+        // that Ctrl+Backspace returns to. Drilling and Back never move it.
+        if (req === "active") state.home = { address: sel.address, selection: sel.selection };
         state.selection = sel;
         markAudited();
         renderedMode = state.mode;
@@ -855,7 +864,7 @@
     // While the formula is being edited in place, let it own every key (typing,
     // arrows, Enter, Backspace, Esc) — don't hijack them for tree navigation.
     if (editing) return;
-    // Shift+Esc (or Ctrl+Backspace): go back to the cell you started auditing,
+    // Ctrl+Backspace (or Shift+Esc): go back to the cell you started tracing,
     // leave it selected in the grid and close the pane.
     if ((e.shiftKey && e.key === "Escape") || (e.ctrlKey && e.key === "Backspace")) {
       e.preventDefault();
@@ -989,33 +998,38 @@
       });
   }
 
-  // Shift+Esc — return to the starting cell. The start is the first entry of the
-  // drill history (the cell audited before the first Enter), or the audited cell
-  // itself if you never drilled. Previews moved Excel's selection to whatever
-  // you last looked at, so select the start again, then close the pane: the
-  // grid is left on the cell you began with.
+  // Ctrl+Backspace (or Shift+Esc in the pane) — return to the starting cell:
+  // the cell where you last pressed Ctrl+Q / Ctrl+Shift+Q (or the Trace /
+  // Dependents button). Previews and drills move Excel's selection; this
+  // selects the start cell again and, if the pane is open, closes it. Works
+  // from the grid with the pane closed too (the ReturnHome shortcut), as long
+  // as Excel hasn't been restarted since that trace.
   var returningHome = false;
   function returnHome() {
-    if (returningHome) return;
-    var home = state.navStack.length ? state.navStack[0] : state.selection;
-    if (!home) return closePane();
+    if (returningHome) return Promise.resolve();
+    var home = state.home || state.navStack[0] || state.selection;
+    var wasVisible = state.visible;
+    if (!home) return wasVisible ? closePane() : Promise.resolve();
     returningHome = true;
     clearTimeout(inspectTimer);
     inspectGen++; // cancel previews still waiting, so none selects its cell after us
     state.visible = false; // no preview may pull focus back while we leave
     var address = home.address;
-    queueHL(function () { return X.navigateTo(address); }).then(function (res) {
+    return queueHL(function () { return X.navigateTo(address); }).then(function (res) {
       returningHome = false;
       if (res && res.ok) {
         state.navStack = [];
-        return closePane();
+        if (wasVisible) return closePane();
+        return;
       }
-      state.visible = true;
-      setStatus("Couldn't go back to " + String(address).split("!").pop() + ": " + jumpError(res || {}), true);
-      refocusPane();
+      state.visible = wasVisible;
+      if (wasVisible) {
+        setStatus("Couldn't go back to " + String(address).split("!").pop() + ": " + jumpError(res || {}), true);
+        refocusPane();
+      }
     }, function () {
       returningHome = false;
-      state.visible = true;
+      state.visible = wasVisible;
     });
   }
 

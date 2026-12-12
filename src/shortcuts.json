@@ -1,0 +1,43 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/office-js/extended-manifest.schema.json",
+  "actions": [
+    {
+      "id": "TracePrecedents",
+      "type": "ExecuteFunction",
+      "name": "MacTrace: trace precedents"
+    },
+    {
+      "id": "TraceDependents",
+      "type": "ExecuteFunction",
+      "name": "MacTrace: trace dependents"
+    },
+    {
+      "id": "ReturnHome",
+      "type": "ExecuteFunction",
+      "name": "MacTrace: back to the start cell"
+    }
+  ],
+  "shortcuts": [
+    {
+      "action": "TracePrecedents",
+      "key": {
+        "default": "Ctrl+Alt+A",
+        "mac": "Ctrl+Q"
+      }
+    },
+    {
+      "action": "TraceDependents",
+      "key": {
+        "default": "Ctrl+Alt+Shift+A",
+        "mac": "Ctrl+Shift+Q"
+      }
+    },
+    {
+      "action": "ReturnHome",
+      "key": {
+        "default": "Ctrl+Alt+Shift+B",
+        "mac": "Ctrl+Backspace"
+      }
+    }
+  ]
+}
