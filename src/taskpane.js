@@ -50,7 +50,7 @@
     // Excel — that the latest pane code actually loaded (shared-runtime JS only
     // reloads on a full Excel restart).
     var hint = document.querySelector(".mt-hint");
-    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · Enter go · ⌃⌫ step back (any time) · ⇧Esc to start · Esc close";
+    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · Enter go · ⌃⌫ back · Esc close";
     document.getElementById("mt-boot").hidden = true;
     document.getElementById("mt-app").hidden = false;
     watchSelection();
@@ -68,6 +68,11 @@
     if (Office.actions && typeof Office.actions.associate === "function") {
       Office.actions.associate("TracePrecedents", function (event) { activateTrace("precedents", event); });
       Office.actions.associate("TraceDependents", function (event) { activateTrace("dependents", event); });
+      // Twins on digit keys (Ctrl+Option+1 / 2), which read the same in every
+      // keyboard layout; Karabiner sends these when Ctrl+Q / Ctrl+Shift+Q are
+      // pressed in a non-English layout, where Excel sees "Й" instead of "Q".
+      Office.actions.associate("TracePrecedentsAnyLayout", function (event) { activateTrace("precedents", event); });
+      Office.actions.associate("TraceDependentsAnyLayout", function (event) { activateTrace("dependents", event); });
       // Ctrl+Backspace (via Ctrl+Option+Q) from the grid, even with the pane
       // closed: step back one jump. (The action id is kept from the earlier
       // "back to start" version so Excel's shortcut registration still matches.)
@@ -125,7 +130,16 @@
   // simply never happened — the ribbon button "did nothing" while the pane stayed
   // open on the OLD mode. Now the trace always updates; only the extra focus-grab
   // dance is allowed to fail quietly.
+  var lastActivate = { mode: null, at: 0 };
   function activateTrace(mode, event) {
+    // One key press can reach us twice (Excel's shortcut AND the pane's own key
+    // handler): ignore the echo.
+    var now = Date.now();
+    if (lastActivate.mode === mode && now - lastActivate.at < 400) {
+      if (event && event.completed) event.completed();
+      return;
+    }
+    lastActivate = { mode: mode, at: now };
     var wasVisible = state.visible;
     state.visible = true;
     setStatus(""); // clear any stale status (e.g. "Closing MacTrace…" from a prior Esc)
@@ -188,6 +202,7 @@
   }
 
   function wireEvents() {
+    setupColumnResize();
     dom["mt-tab-prec"].addEventListener("click", function () { setMode("precedents"); });
     dom["mt-tab-dep"].addEventListener("click", function () { setMode("dependents"); });
 
@@ -761,6 +776,7 @@
     var twisty = elText("span", "mt-twisty" + (info.expandable ? " mt-open" : " mt-leaf"), "");
     elCol.appendChild(twisty);
     elCol.appendChild(elText("span", "mt-el-text", info.element || ""));
+    if (info.element === "‹missing›") row.classList.add("mt-missing"); // an omitted argument
 
     var roleCol = elText("span", "mt-info", info.role || "");
     var valCol = elText("span", "mt-val " + (info.valueClass || ""), info.value != null ? info.value : "");
@@ -866,8 +882,18 @@
     // While the formula is being edited in place, let it own every key (typing,
     // arrows, Enter, Backspace, Esc) — don't hijack them for tree navigation.
     if (editing) return;
-    // Ctrl+Backspace (or Ctrl+Option+Q, its Excel-wide twin): step back one jump.
-    if ((e.ctrlKey && e.key === "Backspace") || (e.ctrlKey && e.altKey && e.code === "KeyQ")) {
+    // Excel-wide shortcuts, caught here too in case Excel doesn't pass them on
+    // while the pane has focus. Matched by PHYSICAL key (e.code), so they work
+    // in any keyboard layout (Russian or English):
+    //   Ctrl+Option+1 trace precedents, Ctrl+Option+2 dependents,
+    //   Ctrl+Option+3 (or Ctrl+Backspace) step back one jump.
+    if (e.ctrlKey && e.altKey && !e.metaKey && (e.code === "Digit1" || e.code === "Digit2")) {
+      e.preventDefault();
+      activateTrace(e.code === "Digit1" ? "precedents" : "dependents");
+      return;
+    }
+    if ((e.ctrlKey && e.key === "Backspace") ||
+        (e.ctrlKey && e.altKey && (e.code === "Digit3" || e.code === "KeyQ"))) {
       e.preventDefault();
       stepBack();
       return;
@@ -1052,7 +1078,11 @@
   //                isn't drawn or painted while the pane is closed; reopening it
   //                (Ctrl+Q) traces wherever you've landed, history intact.
   var stepping = false;
+  var lastStep = 0;
   function stepBack() {
+    var now = Date.now();
+    if (now - lastStep < 150) return Promise.resolve(); // same key press seen twice
+    lastStep = now;
     if (stepping || !state.selection) return Promise.resolve();
     if (state.visible) {
       if (state.navStack.length) { goBack(); return Promise.resolve(); }
@@ -1192,6 +1222,62 @@
     if (state.mode === mode) return;
     applyMode(mode);
     trace("current"); // same audited cell, other view; never the live selection
+  }
+
+  // ---- Resizable columns ----------------------------------------------------
+  //
+  // Drag the separator on the left of Info, Value or Location in the header.
+  // Dragging right narrows that column (and widens the one to its left; for
+  // Info that's Element, which takes whatever is left). Widths are kept in this
+  // browser's storage, so they survive closing the pane and restarting Excel.
+  var COLS_KEY = "MacTrace.colWidths";
+  var COL_VARS = ["--mt-w-info", "--mt-w-val", "--mt-w-loc"];
+  function setupColumnResize() {
+    var head = document.getElementById("mt-colhead");
+    if (!head) return;
+    var root = document.documentElement;
+    var widths = null;
+    try { widths = JSON.parse(window.localStorage.getItem(COLS_KEY) || "null"); } catch (e) {}
+    if (widths && widths.length === 3) {
+      COL_VARS.forEach(function (v, i) { if (widths[i] > 0) root.style.setProperty(v, widths[i] + "px"); });
+    }
+    var cells = head.children; // Element, Info, Value, Location
+    for (var c = 1; c < cells.length && c <= 3; c++) {
+      (function (col) {
+        var handle = elDiv("mt-resizer");
+        cells[col].appendChild(handle);
+        handle.addEventListener("mousedown", function (e) {
+          e.preventDefault();
+          var startX = e.clientX;
+          var w = [cells[1], cells[2], cells[3]].map(function (el) { return el.getBoundingClientRect().width; });
+          var elementW = cells[0].getBoundingClientRect().width;
+          document.body.classList.add("mt-resizing");
+          function move(ev) {
+            var dx = ev.clientX - startX;
+            var nw = w.slice();
+            var i = col - 1;
+            nw[i] = Math.max(28, w[i] - dx); // this column shrinks as its left edge moves right
+            if (i > 0) nw[i - 1] = Math.max(28, w[i - 1] + (w[i] - nw[i])); // neighbour on the left absorbs it
+            else if (elementW + (w[0] - nw[0]) < 40) return; // keep Element visible
+            COL_VARS.forEach(function (v, k) { root.style.setProperty(v, Math.round(nw[k]) + "px"); });
+          }
+          function up() {
+            document.removeEventListener("mousemove", move);
+            document.removeEventListener("mouseup", up);
+            document.body.classList.remove("mt-resizing");
+            var cur = [cells[1], cells[2], cells[3]].map(function (el) { return Math.round(el.getBoundingClientRect().width); });
+            try { window.localStorage.setItem(COLS_KEY, JSON.stringify(cur)); } catch (e2) {}
+          }
+          document.addEventListener("mousemove", move);
+          document.addEventListener("mouseup", up);
+        });
+        // Double-click a separator: back to the default widths.
+        handle.addEventListener("dblclick", function () {
+          COL_VARS.forEach(function (v) { root.style.removeProperty(v); });
+          try { window.localStorage.removeItem(COLS_KEY); } catch (e3) {}
+        });
+      })(c);
+    }
   }
 
   // ---- Small DOM/util helpers ----------------------------------------------
