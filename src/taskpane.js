@@ -523,6 +523,7 @@
       })
       .then(function (refMap) {
         content.textContent = "";
+        evalCtx = buildEvalContext(parsed.ast, refMap, sel);
         // Root row = the audited cell.
         var rootInfo = {
           element: sel.local, role: "", value: sel.text, valueClass: typeClass(sel.valueType),
@@ -535,14 +536,21 @@
         content.appendChild(kids);
         wireTwisty(rootRow, kids);
         renderNode(kids, parsed.ast, "formula", 1, refMap);
+        if (evalCtx && evalCtx.mismatch) {
+          setStatus("Intermediate values hidden: MacTrace's calculation didn't match Excel's result for this cell.");
+        }
         setCursor(0, { silent: true });
       });
   }
 
   // Recursively render an AST node and its children.
-  function renderNode(container, node, role, depth, refMap) {
+  function renderNode(container, node, role, depth, refMap, isChosen) {
     var info = describeNode(node, role, refMap);
     info.depth = depth;
+    if (isChosen) info.chosen = true;
+    if (node.kind === "func" || node.kind === "binary" || node.kind === "unary" || node.kind === "group") {
+      info.areas = usedAreas(node, refMap);
+    }
     if (node.pos != null) { info.fstart = node.pos; info.fend = node.end; }
     var built = makeRow(info);
     // The row and its subtree share a .mt-node wrapper, which the CSS uses to
@@ -556,8 +564,10 @@
       var kids = elDiv("mt-children");
       wrap.appendChild(kids);
       wireTwisty(built, kids);
-      info.children.forEach(function (ch) {
-        renderNode(kids, ch.node, ch.role, depth + 1, refMap);
+      var pick = node.kind === "func" && evalCtx && evalCtx.ok ? evalCtx.chosen(node) : undefined;
+      info.children.forEach(function (ch, idx) {
+        // IF / IFS / IFERROR / CHOOSE: the argument whose value is used is bold.
+        renderNode(kids, ch.node, ch.role, depth + 1, refMap, pick != null && ch.node === node.args[pick]);
       });
       if (info.collapsed) toggleCollapse(built.row, kids, built.twisty); // filters start folded
     }
@@ -568,7 +578,8 @@
     switch (node.kind) {
       case "func":
         return {
-          element: node.name, role: role, value: "", location: "", nav: null,
+          element: node.name, role: role, value: computedText(node), valueClass: computedClass(node),
+          location: "", nav: null,
           func: true, expandable: node.args.length > 0,
           children: funcChildren(node)
         };
@@ -618,8 +629,8 @@
           element: P.nodeToText(node), role: role, location: "", nav: null,
           // A range compared with a value (SUMPRODUCT's --(A:A=X)) is a filter:
           // it yields TRUE/FALSE per row rather than a value of its own.
-          value: isFilterExpr(node, refMap) ? "<filter>" : "",
-          valueClass: "v-filter",
+          value: isFilterExpr(node, refMap) ? "<filter>" : computedText(node),
+          valueClass: isFilterExpr(node, refMap) ? "v-filter" : computedClass(node),
           expandable: parts.length > 0,
           children: parts
         };
@@ -637,6 +648,126 @@
       default:
         return { element: node.text || "", role: role, value: "", expandable: false, children: [] };
     }
+  }
+
+  // ---- Intermediate values ----------------------------------------------------
+  //
+  // MacTraceEval computes every function call and operator expression from the
+  // referenced cells' values. The result for the whole formula is checked
+  // against the value Excel holds; if they differ, MacTrace's calculation is
+  // not trusted and no intermediate value is shown. Numbers are formatted the
+  // way the workbook's own cells read (thousands separator, decimal mark,
+  // negatives in brackets, percentages), judged from the referenced cells.
+  var evalCtx = null;
+
+  function buildEvalContext(ast, refMap, sel) {
+    var E = window.MacTraceEval;
+    if (!E) return null;
+    var res;
+    try { res = E.evaluate(ast, refMap); } catch (e) { return null; }
+    var root = res.value(ast);
+    var same = E.sameAs(root, sel.value, sel.valueType === "Error");
+    return {
+      ok: same !== false,
+      mismatch: same === false,
+      value: res.value,
+      chosen: res.chosen,
+      contributions: res.contributions,
+      style: numberStyle(refMap, sel),
+      percentish: percentNodes(ast, refMap)
+    };
+  }
+
+  function computedText(node) {
+    if (!evalCtx || !evalCtx.ok) return "";
+    var E = window.MacTraceEval;
+    var v = evalCtx.value(node);
+    if (v === undefined) return "";
+    if (E.isMatrix(v)) return v.rows === 1 && v.cols === 1 ? formatScalar(v.get(0, 0), node) : "<array>";
+    return formatScalar(v, node);
+  }
+  function computedClass(node) {
+    if (!evalCtx || !evalCtx.ok) return "";
+    var v = evalCtx.value(node);
+    if (v === undefined) return "";
+    if (window.MacTraceEval.isError(v)) return "v-error";
+    if (window.MacTraceEval.isMatrix(v)) return "v-filter";
+    return typeof v === "number" ? "v-number" : typeof v === "string" ? "v-string" : "";
+  }
+
+  function formatScalar(v, node) {
+    var E = window.MacTraceEval;
+    if (v === null) return "0";
+    if (E.isError(v)) return v.error;
+    if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+    if (typeof v === "string") return v;
+    if (typeof v !== "number" || !isFinite(v)) return String(v);
+    var st = evalCtx.style;
+    if (evalCtx.percentish.has(node) && Math.abs(v) < 10) return fmtNum(v * 100, 1, st) + "%";
+    var a = Math.abs(v);
+    var dec = a >= 100 ? 0 : a >= 1 ? 2 : a === 0 ? 0 : 4;
+    var txt = fmtNum(v, dec, st);
+    if (dec > 0) txt = trimZeros(txt, st);
+    return txt;
+  }
+  // "40,00" → "40", "12,50" → "12,5", "(0,1300)" → "(0,13)"
+  function trimZeros(txt, st) {
+    var m = /^(\(?-?[\d\D]*?)(\)?)$/.exec(txt);
+    var body = m[1], close = m[2];
+    var i = body.lastIndexOf(st.dec);
+    if (i === -1) return txt;
+    body = body.replace(/0+$/, "");
+    if (body.charAt(body.length - 1) === st.dec) body = body.slice(0, -1);
+    return body + close;
+  }
+  function fmtNum(v, dec, st) {
+    var neg = v < 0;
+    var parts = Math.abs(v).toFixed(dec).split(".");
+    var int = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, st.thou);
+    var out = int + (parts[1] ? st.dec + parts[1] : "");
+    if (Number(parts.join(".")) === 0) neg = false;
+    return neg ? (st.brackets ? "(" + out + ")" : "-" + out) : out;
+  }
+  // Separators and negative style, read off how the workbook displays numbers.
+  function numberStyle(refMap, sel) {
+    var texts = [sel && sel.text];
+    Object.keys(refMap || {}).forEach(function (k) { if (refMap[k] && refMap[k].kind === "cell") texts.push(refMap[k].display); });
+    var st = { thou: "\u00a0", dec: ",", brackets: false };
+    var thouSeen = false, decSeen = false;
+    texts.forEach(function (t) {
+      if (typeof t !== "string") return;
+      var m = /\d([ ,.\u00a0\u202f'])\d{3}(?!\d)/.exec(t);
+      if (m && !thouSeen) { st.thou = m[1] === " " ? "\u00a0" : m[1]; thouSeen = true; }
+      var d = /\d([.,])\d{1,2}(?!\d)%?\)?$/.exec(t.trim());
+      if (d && !decSeen && !(thouSeen && d[1] === st.thou)) { st.dec = d[1]; decSeen = true; }
+      if (/^\(.*\d.*\)$/.test(t.trim())) st.brackets = true;
+    });
+    if (st.thou === st.dec) st.dec = st.thou === "," ? "." : ",";
+    if (!decSeen && thouSeen && st.thou === ",") st.dec = ".";
+    return st;
+  }
+  // Nodes whose result is a percentage: every referenced cell under them shows
+  // a "%" (e.g. AVERAGE of rates). Multiplying a rate by an amount is not one.
+  function percentNodes(ast, refMap) {
+    var out = new Set();
+    (function walk(n) {
+      if (!n || typeof n !== "object") return { any: false, allPct: true };
+      if (n.kind === "ref") {
+        var r = refMap[n.text] || {};
+        var shown = r.kind === "cell" ? r.display : r.firstText;
+        var pct = /%\s*$/.test(String(shown || ""));
+        return { any: true, allPct: pct };
+      }
+      if (n.kind === "number" || n.kind === "string" || n.kind === "missing") return { any: false, allPct: true };
+      var kids = window.MacTraceParser.childrenOf(n);
+      var any = false, all = true;
+      kids.forEach(function (k) { var r = walk(k); any = any || r.any; all = all && r.allPct; });
+      var mult = n.kind === "binary" && (n.op === "*" || n.op === "/" || n.op === "^");
+      var res = { any: any, allPct: all && !mult };
+      if (res.any && res.allPct) out.add(n);
+      return res;
+    })(ast);
+    return out;
   }
 
   // ---- Filters (criteria pairs) ----------------------------------------------
@@ -765,10 +896,12 @@
     row.style.setProperty("--depth", info.depth || 0);
     if (info.rowTitle) row.title = info.rowTitle;
     if (info.func) row.classList.add("mt-func");
+    if (info.chosen) row.classList.add("mt-chosen");
     if (info.nav) {
       row.classList.add("mt-nav");
       row.dataset.nav = info.nav;
     }
+    if (info.areas) row.dataset.areas = JSON.stringify(info.areas);
     if (info.fstart != null) {
       row.dataset.fstart = info.fstart;
       row.dataset.fend = info.fend != null ? info.fend : info.fstart;
@@ -846,6 +979,7 @@
       // else (functions, operators) just drops the highlight.
       var target = cur.dataset.nav || cur.dataset.origin;
       if (target) inspect(target);
+      else if (cur.dataset.areas) inspectAreas(JSON.parse(cur.dataset.areas));
       else clearInspect();
     }
   }
@@ -1000,6 +1134,89 @@
       });
     }, 70);
   }
+  // A function / expression row: highlight every cell it uses (one sheet).
+  function inspectAreas(set) {
+    if (!set || !set.areas || !set.areas.length || state.busy) { clearInspect(); return; }
+    var gen = ++inspectGen;
+    clearTimeout(inspectTimer);
+    inspectTimer = setTimeout(function () {
+      queueHL(function () {
+        if (gen !== inspectGen) return;
+        var current = function () { return gen === inspectGen; };
+        return X.applyTemporaryHighlightAreas(set.sheet, set.areas, current).then(function (res) {
+          if (res && res.superseded) return;
+          if (state.visible && (current() || (res && res.scrolled))) refocusPane();
+          if (current()) {
+            if (res && res.ok) setStatus(set.cells + (set.cells === 1 ? " cell" : " cells") + " used" + (set.otherSheets ? " (+ cells on other sheets)" : ""));
+            else reportInspect(set.sheet + "!" + set.areas[0], res);
+          }
+        });
+      });
+    }, 70);
+  }
+
+  // Cells a function / expression row uses, as { sheet, areas: ["F20:F25", …],
+  // cells, otherSheets } on the sheet of its first reference, or null.
+  function usedAreas(node, refMap) {
+    if (!evalCtx || !evalCtx.contributions) return null;
+    var list;
+    try { list = evalCtx.contributions(node); } catch (e) { return null; }
+    var sheet = null, cells = {}, areas = [], otherSheets = false, count = 0;
+    for (var k = 0; k < list.length; k++) {
+      var r = refMap[list[k].ref.text];
+      if (!r || !r.address) continue;
+      var a = splitAddress(r.address);
+      if (!a) continue;
+      if (sheet == null) sheet = a.sheet;
+      if (a.sheet !== sheet) { otherSheets = true; continue; }
+      if (!list[k].positions || !evalCtx.ok) {
+        if (areas.indexOf(a.local) === -1) { areas.push(a.local); count += (r.count || 1); }
+        continue;
+      }
+      list[k].positions.forEach(function (p) {
+        var key = colName(a.col + p[1]) + (a.row + p[0]);
+        if (!cells[key]) { cells[key] = { c: a.col + p[1], r: a.row + p[0] }; count++; }
+      });
+    }
+    // Matching cells → runs of consecutive rows per column ("F20:F25").
+    var byCol = {};
+    Object.keys(cells).forEach(function (k) { var c = cells[k]; (byCol[c.c] = byCol[c.c] || []).push(c.r); });
+    Object.keys(byCol).forEach(function (c) {
+      var rows = byCol[c].sort(function (x, y) { return x - y; });
+      var start = rows[0], prev = rows[0];
+      for (var i = 1; i <= rows.length; i++) {
+        if (i < rows.length && rows[i] === prev + 1) { prev = rows[i]; continue; }
+        var col = colName(Number(c));
+        areas.push(start === prev ? col + start : col + start + ":" + col + prev);
+        if (i < rows.length) { start = prev = rows[i]; }
+      }
+    });
+    if (!sheet || !areas.length || areas.length > 400) return null;
+    return { sheet: sheet, areas: areas, cells: count, otherSheets: otherSheets };
+  }
+  // "'P&L 2026'!F20:J20" → { sheet, local, col (1-based), row } of its top-left
+  // cell. Whole columns start at row 1, whole rows at column A.
+  function splitAddress(addr) {
+    var bang = String(addr).lastIndexOf("!");
+    if (bang === -1) return null;
+    var sheet = addr.slice(0, bang).replace(/^'|'$/g, "").replace(/''/g, "'");
+    var local = addr.slice(bang + 1).replace(/\$/g, "");
+    var m = /^([A-Z]+)?(\d+)?/i.exec(local.split(":")[0]);
+    if (!m) return null;
+    return { sheet: sheet, local: local, col: m[1] ? colNumber(m[1]) : 1, row: m[2] ? Number(m[2]) : 1 };
+  }
+  function colNumber(s) {
+    var n = 0;
+    s = s.toUpperCase();
+    for (var i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+    return n;
+  }
+  function colName(n) {
+    var s = "";
+    while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+
   function clearInspect() {
     clearTimeout(inspectTimer);
     inspectGen++; // cancel previews that haven't selected their cell yet

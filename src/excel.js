@@ -13,7 +13,7 @@
   // Build tag — bumped on every change to this layer so the pane can show which
   // code is actually running (shared-runtime JS only reloads on a full Excel
   // restart, so a stale build is a real possibility to rule out).
-  var BUILD = "grid-v23-home";
+  var BUILD = "grid-v24-values";
 
   // ---- Capability detection -------------------------------------------------
 
@@ -119,6 +119,7 @@
       isFormula: formulaStr.charAt(0) === "=",
       text: cell.text[0][0],
       valueType: cell.valueTypes[0][0],
+      value: cell.values[0][0], // raw value: the pane checks its own evaluation against it
       selection: range.address,
       selectionLocal: stripSheet(range.address),
       selectionCount: range.cellCount
@@ -131,7 +132,7 @@
   function getSelection() {
     return Excel.run(function (ctx) {
       var cell = ctx.workbook.getActiveCell();
-      cell.load("address, formulas, text, valueTypes, worksheet/name");
+      cell.load("address, formulas, text, values, valueTypes, worksheet/name");
       var sel = ctx.workbook.getSelectedRange();
       sel.load("address, cellCount");
       return ctx.sync().then(function () {
@@ -162,7 +163,7 @@
         var range = wsR.getRange(stripDollars(pr.body));
         var cell = wsC.getRange(stripDollars(pc.body)).getCell(0, 0);
         range.load("address, cellCount");
-        cell.load("address, formulas, text, valueTypes, worksheet/name");
+        cell.load("address, formulas, text, values, valueTypes, worksheet/name");
         return ctx.sync().then(function () { return describeTarget(cell, range); });
       });
     });
@@ -178,6 +179,17 @@
   //   3. read the displayed value for single cells only
   // References that name no sheet resolve on `baseSheet` (the audited formula's
   // own sheet, exact name), not on the active one, which preview may have switched.
+  // Ranges up to this many cells have their values read (for the pane's own
+  // evaluation of SUM(...) and the like); bigger ones stay uncomputed.
+  var VALUES_CAP = 300000;
+  function errorFlags(types) {
+    var any = false;
+    var f = types.map(function (row) {
+      return row.map(function (t) { var e = t === "Error"; if (e) any = true; return e; });
+    });
+    return any ? f : null;
+  }
+
   function resolveRefs(refTexts, baseSheet) {
     if (!refTexts || !refTexts.length) return Promise.resolve({});
     var unique = [];
@@ -212,8 +224,9 @@
             ws = home;
           }
           try {
+            e.ws = ws;
             e.range = ws.getRange(stripDollars(e.parsed.body));
-            e.range.load("address, cellCount, rowCount, columnCount");
+            e.range.load("address, cellCount, rowCount, columnCount, rowIndex, columnIndex");
           } catch (err) {
             e.range = null;
           }
@@ -221,9 +234,21 @@
 
         return ctx.sync().then(function () {
           entries.forEach(function (e) {
-            if (e.range && e.range.cellCount === 1) {
-              e.range.load("text, valueTypes");
+            if (!e.range) return;
+            if (e.range.cellCount === 1) {
+              e.range.load("text, values, valueTypes");
               e.single = true;
+            } else if (e.range.cellCount <= VALUES_CAP) {
+              e.first = e.range.getCell(0, 0); // its display shows the number format (e.g. %)
+              e.first.load("text");
+              // The cells' values, so the pane can compute SUM(...) etc. itself.
+              e.vr = e.range;
+              e.vr.load("values, valueTypes");
+            } else {
+              // A whole column/row (A:A): read only the part inside the used
+              // range; everything outside it is blank.
+              e.vr = e.range.getIntersectionOrNullObject(e.ws.getUsedRange(true));
+              e.vr.load("isNullObject, values, valueTypes, cellCount, rowIndex, columnIndex");
             }
           });
 
@@ -241,18 +266,38 @@
                   kind: "cell",
                   display: e.range.text[0][0],
                   valueType: e.range.valueTypes[0][0],
-                  address: e.range.address
+                  address: e.range.address,
+                  values: e.range.values,
+                  errors: errorFlags(e.range.valueTypes),
+                  rows: 1, cols: 1
                 };
               } else {
-                out[e.text] = {
+                var info = {
                   kind: "range",
                   // Like Arixcel: a multi-cell range reads as <array>; its size
                   // is kept for the tooltip.
                   display: "<array>",
                   size: e.range.rowCount + " × " + e.range.columnCount + " cells",
                   count: e.range.cellCount,
-                  address: e.range.address
+                  address: e.range.address,
+                  rows: e.range.rowCount,
+                  cols: e.range.columnCount
                 };
+                try {
+                  if (e.first) info.firstText = e.first.text[0][0];
+                  if (e.vr === e.range) {
+                    info.values = e.range.values;
+                    info.errors = errorFlags(e.range.valueTypes);
+                  } else if (e.vr && e.vr.isNullObject) {
+                    info.values = []; // nothing used in it: all blank
+                  } else if (e.vr && e.vr.cellCount <= VALUES_CAP) {
+                    info.values = e.vr.values;
+                    info.errors = errorFlags(e.vr.valueTypes);
+                    info.offRow = e.vr.rowIndex - e.range.rowIndex;
+                    info.offCol = e.vr.columnIndex - e.range.columnIndex;
+                  }
+                } catch (err2) { /* no values: the pane just won't compute with it */ }
+                out[e.text] = info;
               }
             });
             return out;
@@ -441,14 +486,17 @@
       var ws = ctx.workbook.worksheets.getItemOrNullObject(rec.sheet);
       ws.load("isNullObject");
       return ctx.sync().then(function () {
-        if (!ws.isNullObject) restoreFill(ws.getRange(rec.address), rec.color);
+        if (!ws.isNullObject) {
+          if (rec.areas) rec.areas.forEach(function (x) { restoreFill(ws.getRange(x.address), x.color); });
+          else restoreFill(ws.getRange(rec.address), rec.color);
+        }
         return ctx.sync();
       });
     }).then(function () {
       persistHighlight();
       // A restored multi-cell preview on the marked sheet may have covered the
       // audited cell (and restored it to "no fill"): put its pink back.
-      if (mark && rec.sheet === mark.sheet && String(rec.address).indexOf(":") !== -1) return reassertAuditMark();
+      if (mark && rec.sheet === mark.sheet && (rec.areas || String(rec.address).indexOf(":") !== -1)) return reassertAuditMark();
     }).then(function () {
       return { ok: true, cleared: true };
     }).catch(function (e) {
@@ -708,6 +756,94 @@
       });
   }
 
+  // Highlight several areas of one sheet at once: every cell a SUM / SUMIFS /
+  // expression row actually uses (for SUMIFS only the cells that meet the
+  // criteria). Same reversible scheme as applyTemporaryHighlight: each area's
+  // fill is saved first and restored by clearTemporaryHighlight; the first
+  // area is selected to bring it into view.
+  var HL_MAX_AREAS = 400;
+  function applyTemporaryHighlightAreas(sheetName, areas, stillWanted) {
+    var wanted = function () { return !stillWanted || stillWanted(); };
+    var SUPERSEDED = { ok: false, reason: "superseded", superseded: true };
+    if (!areas || !areas.length) return clearTemporaryHighlight().then(function () { return { ok: true, cleared: true }; });
+    if (areas.length > HL_MAX_AREAS) return Promise.resolve({ ok: false, reason: "too-large", count: areas.length });
+    var sheet = null, saved = null;
+    return clearTemporaryHighlight()
+      .then(function () {
+        return Excel.run(function (ctx) {
+          var wsCol = ctx.workbook.worksheets;
+          wsCol.load("items/name");
+          return ctx.sync().then(function () {
+            sheet = matchSheetName(wsCol.items, sheetName);
+            if (sheet == null) return { ok: false, reason: "missing-sheet", sheet: sheetName };
+            var ws = wsCol.getItem(sheet);
+            var ranges = areas.map(function (a) {
+              var r = ws.getRange(a);
+              r.load("address, cellCount");
+              return r;
+            });
+            return ctx.sync().then(function () {
+              var total = ranges.reduce(function (n, r) { return n + r.cellCount; }, 0);
+              if (total > HL_MAX_CELLS) return { ok: false, reason: "too-large", count: total };
+              saved = ranges.map(function (r) { return { address: stripSheet(r.address), color: "" }; });
+              return { ok: true };
+            });
+          });
+        }).catch(function (e) {
+          return { ok: false, reason: "error", message: e && e.message ? e.message : String(e) };
+        });
+      })
+      .then(function (r) {
+        if (!wanted()) return SUPERSEDED;
+        if (!r.ok) return r;
+        // Original fills, each read in its own batch (see readFill: loading a
+        // fill colour can fail on Excel for Mac and must not block the paint).
+        return saved.reduce(function (p, a) {
+          return p.then(function () { return readFill(sheet, a.address).then(function (c) { a.color = c; }); });
+        }, Promise.resolve()).then(function () {
+          if (!wanted()) return SUPERSEDED;
+          return Excel.run(function (ctx) {
+            var ws = ctx.workbook.worksheets.getItem(sheet);
+            saved.forEach(function (a) { ws.getRange(a.address).format.fill.color = HL_COLOR; });
+            return ctx.sync();
+          }).then(function () {
+            hl = { sheet: sheet, address: saved[0].address, areas: saved };
+            persistHighlight();
+            if (!wanted()) return { ok: true, scrolled: false, superseded: true };
+            var rec = hl;
+            return Excel.run(function (ctx) {
+              var before = ctx.workbook.getActiveCell();
+              before.load("address");
+              return ctx.sync().then(function () {
+                if (lastActive != null && !sameName(before.address, lastActive)) return { moved: true };
+                var ws = ctx.workbook.worksheets.getItem(sheet);
+                ws.activate();
+                return ctx.sync().then(function () {
+                  ws.getRange(saved[0].address).select();
+                  var sel = ctx.workbook.getSelectedRange();
+                  var after = ctx.workbook.getActiveCell();
+                  sel.load("address");
+                  after.load("address");
+                  return ctx.sync().then(function () {
+                    lastActive = after.address;
+                    rec.selected = sel.address;
+                    return { ok: true, scrolled: true };
+                  });
+                });
+              });
+            }).then(
+              function (res) { return res.moved ? { ok: true, scrolled: false, superseded: true } : res; },
+              function () { return { ok: true, scrolled: false }; }
+            );
+          });
+        });
+      })
+      .catch(function (e) {
+        if (!wanted()) return SUPERSEDED;
+        return { ok: false, reason: "error", message: e && e.message ? e.message : String(e) };
+      });
+  }
+
   // Write a new formula (or literal value) back into a single cell, then sync so
   // Excel recalculates. Uses the same robust sheet resolution as everything else.
   // With `expected`, it's a compare-and-set: the write happens only if the cell
@@ -752,6 +888,7 @@
 
   global.MacTraceExcel = {
     BUILD: BUILD,
+    applyTemporaryHighlightAreas: applyTemporaryHighlightAreas,
     CAPS: CAPS,
     HL_COLOR: HL_COLOR,
     getSelection: getSelection,

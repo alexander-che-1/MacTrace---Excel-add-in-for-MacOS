@@ -100,6 +100,8 @@ html, body {
 .mt-el-text { overflow: hidden; text-overflow: ellipsis; }
 .mt-row.mt-nav .mt-el-text { color: var(--mt-ref); }
 .mt-row.mt-func .mt-el-text { font-weight: 700; color: var(--mt-fn); }
+/* IF / IFS / IFERROR / CHOOSE: the argument whose value is used. */
+.mt-row.mt-chosen .mt-el-text, .mt-row.mt-chosen .mt-info, .mt-row.mt-chosen .mt-val { font-weight: 700; }
 .mt-row.mt-missing .mt-el-text, .mt-row.mt-missing .mt-info { color: var(--mt-faint); }
 
 .mt-info { color: var(--mt-text); }

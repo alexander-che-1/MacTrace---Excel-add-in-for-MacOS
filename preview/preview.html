@@ -8,9 +8,9 @@
     <style>
       /* Frame the pane like Excel's side panel so the preview reads clearly. */
       body { background: #d8d8d8; }
-      #frame { width: 360px; height: 640px; margin: 16px auto; background: #fff;
+      #frame { width: 340px; height: 560px; margin: 16px auto; background: #fff;
         box-shadow: 0 6px 24px rgba(0,0,0,0.2); border-radius: 6px; overflow: hidden; }
-      #frame #mt-app { height: 640px; }
+      #frame #mt-app { height: 560px; }
     </style>
   </head>
   <body>
@@ -23,19 +23,24 @@
             <span id="mt-value" class="mt-value"></span>
             <span id="mt-sheet" class="mt-sheet"></span>
           </div>
-          <div id="mt-formula" class="mt-formula"></div>
+          <nav class="mt-tabs" role="tablist">
+            <button id="mt-tab-prec" class="mt-tab mt-tab--active" role="tab">Precedents</button>
+            <button id="mt-tab-dep" class="mt-tab" role="tab">Dependents</button>
+          </nav>
         </header>
-        <nav class="mt-tabs" role="tablist">
-          <button id="mt-tab-prec" class="mt-tab mt-tab--active" role="tab">Precedents</button>
-          <button id="mt-tab-dep" class="mt-tab" role="tab">Dependents</button>
-        </nav>
-        <div class="mt-colhead" id="mt-colhead">
-          <span>Element</span><span>Role</span><span>Value</span><span>Location</span>
-        </div>
-        <main id="mt-content" class="mt-content" tabindex="0"></main>
+
+        <section class="mt-treebox">
+          <div class="mt-colhead" id="mt-colhead">
+            <span>Element</span><span>Info</span><span class="mt-num-col">Value</span><span>Location</span>
+          </div>
+          <main id="mt-content" class="mt-content" tabindex="0"></main>
+        </section>
+
+        <div id="mt-formula" class="mt-formula" aria-label="Audited cell formula"></div>
+
         <footer class="mt-footer">
           <div id="mt-status" class="mt-status"></div>
-          <div class="mt-hint">⌘⌥A trace · ↑↓ move · → / ← expand/collapse · Enter go · Backspace back · Esc close</div>
+          <div class="mt-hint">⌃Q trace · ↑↓ move · Enter go · ⌃⌫ step back · Esc close</div>
         </footer>
       </div>
     </div>
@@ -195,6 +200,7 @@
       };
     </script>
     <script src="../src/formula-parser.js"></script>
+    <script src="../src/evaluator.js"></script>
     <script src="../src/taskpane.js"></script>
     <!-- Excel shows the pane once the shared runtime is up. -->
     <script>if (window.__visCb) window.__visCb({ visibilityMode: "Taskpane" });</script>
