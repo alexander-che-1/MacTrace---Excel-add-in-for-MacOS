@@ -50,7 +50,7 @@
     // Excel — that the latest pane code actually loaded (shared-runtime JS only
     // reloads on a full Excel restart).
     var hint = document.querySelector(".mt-hint");
-    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · ↑↓ move · Enter go · Esc close · ⌃⌫ back to start (any time)";
+    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · Enter go · ⌃⌫ step back (any time) · ⇧Esc to start · Esc close";
     document.getElementById("mt-boot").hidden = true;
     document.getElementById("mt-app").hidden = false;
     watchSelection();
@@ -68,9 +68,11 @@
     if (Office.actions && typeof Office.actions.associate === "function") {
       Office.actions.associate("TracePrecedents", function (event) { activateTrace("precedents", event); });
       Office.actions.associate("TraceDependents", function (event) { activateTrace("dependents", event); });
-      // Ctrl+Backspace from the grid, even with the pane closed.
+      // Ctrl+Backspace (via Ctrl+Option+Q) from the grid, even with the pane
+      // closed: step back one jump. (The action id is kept from the earlier
+      // "back to start" version so Excel's shortcut registration still matches.)
       Office.actions.associate("ReturnHome", function (event) {
-        returnHome().then(done, done);
+        stepBack().then(done, done);
         function done() { if (event && event.completed) event.completed(); }
       });
     }
@@ -864,9 +866,14 @@
     // While the formula is being edited in place, let it own every key (typing,
     // arrows, Enter, Backspace, Esc) — don't hijack them for tree navigation.
     if (editing) return;
-    // Ctrl+Backspace (or Shift+Esc): go back to the cell you started tracing,
-    // leave it selected in the grid and close the pane.
-    if ((e.shiftKey && e.key === "Escape") || (e.ctrlKey && e.key === "Backspace")) {
+    // Ctrl+Backspace (or Ctrl+Option+Q, its Excel-wide twin): step back one jump.
+    if ((e.ctrlKey && e.key === "Backspace") || (e.ctrlKey && e.altKey && e.code === "KeyQ")) {
+      e.preventDefault();
+      stepBack();
+      return;
+    }
+    // Shift+Esc: go straight back to the cell you started tracing and close the pane.
+    if (e.shiftKey && e.key === "Escape") {
       e.preventDefault();
       returnHome();
       return;
@@ -1031,6 +1038,49 @@
       returningHome = false;
       state.visible = wasVisible;
     });
+  }
+
+  // Ctrl+Backspace — step back ONE jump through the drill history, like a
+  // browser's Back button, and leave that cell selected in the grid. Press it
+  // repeatedly to walk back hop by hop to where you started tracing.
+  //   Pane open:   same as Backspace (rebuilds the tree there; pane stays open).
+  //                With no history left, it just returns the grid to the audited
+  //                cell (undoing a preview).
+  //   Pane closed: if the grid isn't on the cell you were last auditing (a
+  //                preview or your own click moved it), the first press returns
+  //                there; every next press goes one jump further back. The tree
+  //                isn't drawn or painted while the pane is closed; reopening it
+  //                (Ctrl+Q) traces wherever you've landed, history intact.
+  var stepping = false;
+  function stepBack() {
+    if (stepping || !state.selection) return Promise.resolve();
+    if (state.visible) {
+      if (state.navStack.length) { goBack(); return Promise.resolve(); }
+      var here = state.selection.address;
+      return queueHL(function () { return X.navigateTo(here); }).then(function () {
+        if (state.visible) refocusPane();
+      });
+    }
+    stepping = true;
+    clearTimeout(inspectTimer);
+    inspectGen++;
+    var cur = state.selection;
+    return queueHL(function () {
+      return X.getSelection().then(function (s) { return s.address; }, function () { return null; });
+    }).then(function (activeAddr) {
+      var popping = activeAddr === cur.address;
+      if (popping && !state.navStack.length) return; // already at the start
+      var target = popping ? state.navStack[state.navStack.length - 1] : cur;
+      return queueHL(function () { return X.navigateTo(target.address); }).then(function (res) {
+        if (!popping) return;
+        state.navStack.pop(); // reached, or unreachable (sheet gone): either way it's used up
+        if (!(res && res.ok)) return;
+        // Become the audited cell (silently: nothing is drawn while the pane is closed).
+        return X.getTargetInfo(target.selection || target.address, target.address).then(function (info) {
+          state.selection = info;
+        }, function () {});
+      });
+    }).then(function () { stepping = false; }, function () { stepping = false; });
   }
 
   // Forcibly relinquish keyboard focus from the task-pane webview so Excel can
