@@ -55,6 +55,7 @@
     document.getElementById("mt-app").hidden = false;
     watchSelection();
     setupCommands(); // ribbon/keyboard handlers + visibility tracking
+    setupPaneWidth(); // remember the pane's width between openings
     // Recovery: undo any highlight left painted by a previous session that closed
     // or crashed before it could clean up (state survives in document settings).
     queueHL(function () { return X.clearTemporaryHighlight(); });
@@ -87,6 +88,7 @@
         var shown = args && String(args.visibilityMode) === "Taskpane";
         state.visible = shown;
         if (shown) {
+          applySavedPaneWidth();
           // Being shown is not a request to retrace: the ribbon button / shortcut
           // (activateTrace) has already traced the active cell. Only an empty
           // pane, with nothing audited yet, traces once so it never opens blank.
@@ -130,12 +132,12 @@
   // simply never happened — the ribbon button "did nothing" while the pane stayed
   // open on the OLD mode. Now the trace always updates; only the extra focus-grab
   // dance is allowed to fail quietly.
-  var lastActivate = { mode: null, at: 0 };
+  var lastActivate; // set on first use (setup may run before this line executes)
   function activateTrace(mode, event) {
     // One key press can reach us twice (Excel's shortcut AND the pane's own key
     // handler): ignore the echo.
     var now = Date.now();
-    if (lastActivate.mode === mode && now - lastActivate.at < 400) {
+    if (lastActivate && lastActivate.mode === mode && now - lastActivate.at < 400) {
       if (event && event.completed) event.completed();
       return;
     }
@@ -1325,6 +1327,83 @@
         });
       })(c);
     }
+  }
+
+  // ---- Pane width -----------------------------------------------------------
+  //
+  // Excel decides the task pane's width and doesn't remember a width you drag
+  // it to. So the pane watches its own width, saves it (OfficeRuntime.storage,
+  // like the column widths) and, each time it is shown, asks Excel for that
+  // width again with Office.extensionLifeCycle.taskpane.setWidth (requirement
+  // set TaskPaneApi 1.1). Where that API is missing, nothing happens.
+  //
+  // setWidth takes the pane's outer width; the page sees a slightly smaller
+  // inner width. The difference is measured once after our own setWidth and
+  // added back when saving, so the width doesn't creep a few pixels per opening.
+  function paneKey() { return "MacTrace.paneWidth"; }
+  // Created on first use: setup can run before this line of the file executes.
+  var paneState;
+  function paneS() { return paneState || (paneState = { canSet: false, saved: 0, offset: 0, settingUntil: 0, timer: null }); }
+
+  function paneApi() {
+    try {
+      if (Office.context && Office.context.requirements &&
+          !Office.context.requirements.isSetSupported("TaskPaneApi", "1.1")) return null;
+      var tp = Office.extensionLifeCycle && Office.extensionLifeCycle.taskpane;
+      return tp && typeof tp.setWidth === "function" ? tp : null;
+    } catch (e) { return null; }
+  }
+  function storeGet(key) {
+    var rs = runtimeStorage();
+    var local = function () { try { return window.localStorage.getItem(key); } catch (e) { return null; } };
+    return rs ? rs.getItem(key).then(function (v) { return v || local(); }, local) : Promise.resolve(local());
+  }
+  function storeSet(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (e) {}
+    var rs = runtimeStorage();
+    if (rs) { try { rs.setItem(key, value).catch(function () {}); } catch (e2) {} }
+  }
+
+  function setupPaneWidth() {
+    paneS().canSet = !!paneApi();
+    if (!paneS().canSet) return;
+    storeGet(paneKey()).then(function (raw) {
+      try {
+        var v = JSON.parse(raw || "null");
+        if (v && v.width > 0) { paneS().saved = v.width; paneS().offset = v.offset || 0; }
+      } catch (e) {}
+      if (state.visible) applySavedPaneWidth();
+    });
+    window.addEventListener("resize", function () {
+      clearTimeout(paneS().timer);
+      paneS().timer = setTimeout(rememberPaneWidth, 500); // after the drag settles
+    });
+  }
+
+  function applySavedPaneWidth() {
+    if (!paneS().canSet || !paneS().saved) return;
+    var tp = paneApi();
+    if (!tp) return;
+    var want = paneS().saved;
+    paneS().settingUntil = Date.now() + 1500; // our own resize: don't save it as the user's
+    try { tp.setWidth(want); } catch (e) { return; }
+    setTimeout(function () {
+      var inner = window.innerWidth;
+      if (inner > 40 && Math.abs(want - inner) < 60) {
+        paneS().offset = want - inner;
+        storeSet(paneKey(), JSON.stringify({ width: paneS().saved, offset: paneS().offset }));
+      }
+    }, 800);
+  }
+
+  function rememberPaneWidth() {
+    if (!paneS().canSet || !state.visible || Date.now() < paneS().settingUntil) return;
+    var inner = window.innerWidth;
+    if (!(inner > 40)) return; // hidden or collapsing
+    var outer = Math.round(inner + paneS().offset);
+    if (outer === paneS().saved) return;
+    paneS().saved = outer;
+    storeSet(paneKey(), JSON.stringify({ width: outer, offset: paneS().offset }));
   }
 
   // ---- Small DOM/util helpers ----------------------------------------------
