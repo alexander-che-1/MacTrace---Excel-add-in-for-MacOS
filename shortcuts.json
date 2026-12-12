@@ -14,7 +14,17 @@
     {
       "id": "ReturnHome",
       "type": "ExecuteFunction",
-      "name": "MacTrace: back to the start cell"
+      "name": "MacTrace: step back one jump"
+    },
+    {
+      "id": "TracePrecedentsAnyLayout",
+      "type": "ExecuteFunction",
+      "name": "MacTrace: trace precedents (any layout)"
+    },
+    {
+      "id": "TraceDependentsAnyLayout",
+      "type": "ExecuteFunction",
+      "name": "MacTrace: trace dependents (any layout)"
     }
   ],
   "shortcuts": [
@@ -36,7 +46,21 @@
       "action": "ReturnHome",
       "key": {
         "default": "Ctrl+Alt+Shift+B",
-        "mac": "Ctrl+Backspace"
+        "mac": "Ctrl+Alt+3"
+      }
+    },
+    {
+      "action": "TracePrecedentsAnyLayout",
+      "key": {
+        "default": "Ctrl+Alt+1",
+        "mac": "Ctrl+Alt+1"
+      }
+    },
+    {
+      "action": "TraceDependentsAnyLayout",
+      "key": {
+        "default": "Ctrl+Alt+2",
+        "mac": "Ctrl+Alt+2"
       }
     }
   ]
