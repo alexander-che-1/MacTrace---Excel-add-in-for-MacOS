@@ -49,7 +49,7 @@
     // Excel — that the latest pane code actually loaded (shared-runtime JS only
     // reloads on a full Excel restart).
     var hint = document.querySelector(".mt-hint");
-    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌘⌥A trace · ↑↓ move · → / ← expand · Enter go · Esc close";
+    if (hint) hint.textContent = "build " + (X.BUILD || "?") + " · ⌃Q trace · ↑↓ move · Enter go · Esc close · ⌃⌫ back to start";
     document.getElementById("mt-boot").hidden = true;
     document.getElementById("mt-app").hidden = false;
     watchSelection();
@@ -855,6 +855,13 @@
     // While the formula is being edited in place, let it own every key (typing,
     // arrows, Enter, Backspace, Esc) — don't hijack them for tree navigation.
     if (editing) return;
+    // Shift+Esc (or Ctrl+Backspace): go back to the cell you started auditing,
+    // leave it selected in the grid and close the pane.
+    if ((e.shiftKey && e.key === "Escape") || (e.ctrlKey && e.key === "Backspace")) {
+      e.preventDefault();
+      returnHome();
+      return;
+    }
     switch (e.key) {
       case "ArrowDown": e.preventDefault(); moveCursor(1); break;
       case "ArrowUp": e.preventDefault(); moveCursor(-1); break;
@@ -980,6 +987,36 @@
         state.visible = true;
         setStatus("Esc: couldn't close the pane" + (e && e.message ? " — " + e.message : ""), true);
       });
+  }
+
+  // Shift+Esc — return to the starting cell. The start is the first entry of the
+  // drill history (the cell audited before the first Enter), or the audited cell
+  // itself if you never drilled. Previews moved Excel's selection to whatever
+  // you last looked at, so select the start again, then close the pane: the
+  // grid is left on the cell you began with.
+  var returningHome = false;
+  function returnHome() {
+    if (returningHome) return;
+    var home = state.navStack.length ? state.navStack[0] : state.selection;
+    if (!home) return closePane();
+    returningHome = true;
+    clearTimeout(inspectTimer);
+    inspectGen++; // cancel previews still waiting, so none selects its cell after us
+    state.visible = false; // no preview may pull focus back while we leave
+    var address = home.address;
+    queueHL(function () { return X.navigateTo(address); }).then(function (res) {
+      returningHome = false;
+      if (res && res.ok) {
+        state.navStack = [];
+        return closePane();
+      }
+      state.visible = true;
+      setStatus("Couldn't go back to " + String(address).split("!").pop() + ": " + jumpError(res || {}), true);
+      refocusPane();
+    }, function () {
+      returningHome = false;
+      state.visible = true;
+    });
   }
 
   // Forcibly relinquish keyboard focus from the task-pane webview so Excel can
