@@ -1228,28 +1228,74 @@
   //
   // Drag the separator on the left of Info, Value or Location in the header.
   // Dragging right narrows that column (and widens the one to its left; for
-  // Info that's Element, which takes whatever is left). Widths are kept in this
-  // browser's storage, so they survive closing the pane and restarting Excel.
-  var COLS_KEY = "MacTrace.colWidths";
-  var COL_VARS = ["--mt-w-info", "--mt-w-val", "--mt-w-loc"];
+  // Info that's Element, which takes whatever is left). Double-click a
+  // separator for the default widths.
+  //
+  // Widths are saved in OfficeRuntime.storage — the add-in's own persistent
+  // store, which survives closing the pane and restarting Excel. (The page's
+  // localStorage is NOT reliable in Excel for Mac: the pane can come back with
+  // it empty.) localStorage is still written as a fallback for hosts without
+  // OfficeRuntime.storage.
+  // Function declarations, not vars: setup can run before this part of the
+  // file has executed (a var would still be undefined then).
+  function colsKey() { return "MacTrace.colWidths"; }
+  function colVars() { return ["--mt-w-info", "--mt-w-val", "--mt-w-loc"]; }
+
+  function runtimeStorage() {
+    try {
+      if (typeof OfficeRuntime !== "undefined" && OfficeRuntime.storage &&
+          typeof OfficeRuntime.storage.getItem === "function") return OfficeRuntime.storage;
+    } catch (e) {}
+    return null;
+  }
+  function loadColWidths() {
+    var rs = runtimeStorage();
+    var fromLocal = function () {
+      try { return window.localStorage.getItem(colsKey()); } catch (e) { return null; }
+    };
+    var p = rs ? rs.getItem(colsKey()).then(function (v) { return v || fromLocal(); }, fromLocal)
+               : Promise.resolve(fromLocal());
+    return p.then(function (raw) {
+      try { var w = JSON.parse(raw || "null"); return w && w.length === 3 ? w : null; } catch (e) { return null; }
+    });
+  }
+  function saveColWidths(w) {
+    var raw = w ? JSON.stringify(w) : null;
+    try { if (raw) window.localStorage.setItem(colsKey(), raw); else window.localStorage.removeItem(colsKey()); } catch (e) {}
+    var rs = runtimeStorage();
+    if (rs) {
+      try { (raw ? rs.setItem(colsKey(), raw) : rs.removeItem(colsKey())).catch(function () {}); } catch (e2) {}
+    }
+  }
+  function applyColWidths(w) {
+    var root = document.documentElement;
+    colVars().forEach(function (v, i) {
+      if (w && w[i] > 0) root.style.setProperty(v, Math.round(w[i]) + "px");
+      else root.style.removeProperty(v);
+    });
+  }
+
   function setupColumnResize() {
     var head = document.getElementById("mt-colhead");
     if (!head) return;
-    var root = document.documentElement;
-    var widths = null;
-    try { widths = JSON.parse(window.localStorage.getItem(COLS_KEY) || "null"); } catch (e) {}
-    if (widths && widths.length === 3) {
-      COL_VARS.forEach(function (v, i) { if (widths[i] > 0) root.style.setProperty(v, widths[i] + "px"); });
-    }
+    var userDragged = false;
+    loadColWidths().then(function (w) { if (w && !userDragged) applyColWidths(w); });
     var cells = head.children; // Element, Info, Value, Location
+    function currentWidths() {
+      return [cells[1], cells[2], cells[3]].map(function (el) { return Math.round(el.getBoundingClientRect().width); });
+    }
     for (var c = 1; c < cells.length && c <= 3; c++) {
       (function (col) {
         var handle = elDiv("mt-resizer");
         cells[col].appendChild(handle);
-        handle.addEventListener("mousedown", function (e) {
+        handle.addEventListener("pointerdown", function (e) {
+          if (e.button !== 0) return;
           e.preventDefault();
+          userDragged = true;
+          // Keep receiving the drag even if the pointer leaves the pane.
+          try { handle.setPointerCapture(e.pointerId); } catch (err) {}
           var startX = e.clientX;
-          var w = [cells[1], cells[2], cells[3]].map(function (el) { return el.getBoundingClientRect().width; });
+          var w = currentWidths();
           var elementW = cells[0].getBoundingClientRect().width;
           document.body.classList.add("mt-resizing");
           function move(ev) {
@@ -1259,22 +1305,23 @@
             nw[i] = Math.max(28, w[i] - dx); // this column shrinks as its left edge moves right
             if (i > 0) nw[i - 1] = Math.max(28, w[i - 1] + (w[i] - nw[i])); // neighbour on the left absorbs it
             else if (elementW + (w[0] - nw[0]) < 40) return; // keep Element visible
-            COL_VARS.forEach(function (v, k) { root.style.setProperty(v, Math.round(nw[k]) + "px"); });
+            applyColWidths(nw);
           }
           function up() {
-            document.removeEventListener("mousemove", move);
-            document.removeEventListener("mouseup", up);
+            handle.removeEventListener("pointermove", move);
+            handle.removeEventListener("pointerup", up);
+            handle.removeEventListener("pointercancel", up);
             document.body.classList.remove("mt-resizing");
-            var cur = [cells[1], cells[2], cells[3]].map(function (el) { return Math.round(el.getBoundingClientRect().width); });
-            try { window.localStorage.setItem(COLS_KEY, JSON.stringify(cur)); } catch (e2) {}
+            saveColWidths(currentWidths());
           }
-          document.addEventListener("mousemove", move);
-          document.addEventListener("mouseup", up);
+          handle.addEventListener("pointermove", move);
+          handle.addEventListener("pointerup", up);
+          handle.addEventListener("pointercancel", up);
         });
-        // Double-click a separator: back to the default widths.
         handle.addEventListener("dblclick", function () {
-          COL_VARS.forEach(function (v) { root.style.removeProperty(v); });
-          try { window.localStorage.removeItem(COLS_KEY); } catch (e3) {}
+          userDragged = true;
+          applyColWidths(null);
+          saveColWidths(null);
         });
       })(c);
     }
